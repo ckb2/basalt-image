@@ -1,0 +1,19 @@
+# TrueNAS: Apps -> Discover Apps -> Custom App -> Install via YAML
+# Replace <github-user> (lowercase) and <pool>, then save.
+services:
+  basalt:
+    image: ghcr.io/<github-user>/basalt:latest
+    runtime: nvidia
+    environment:
+      # "1" = second card only (leaves GPU 0 free); "all" = both PRO 4000s.
+      NVIDIA_VISIBLE_DEVICES: "1"
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    ports:
+      - "8090:8080" # host:container; the container side must match server.port
+    volumes:
+      - /mnt/<pool>/apps/basalt:/data # basalt_config.json (v2) + engine logs
+      - /mnt/<pool>/models:/models # .basalt model packs, read in place
+    # Arguments after the entrypoint, e.g. require an API key:
+    # command: ["--api-key", "change-me"]
+    mem_limit: 120g
+    restart: unless-stopped
