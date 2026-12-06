@@ -3,17 +3,21 @@ name: Build Basalt image
 # Builds jesdga95/basalt's own Dockerfile at a release tag and pushes it to
 # ghcr.io/<your-account>/basalt for a TrueNAS custom app to pull.
 #
-#   Weekly (schedule): builds the newest upstream release if it isn't in the
-#     registry yet, and pushes only its version tag (e.g. :v0.6.0). Nothing
-#     your NAS runs changes.
+#   Daily (schedule): builds the newest upstream release if it isn't in the
+#     registry yet and points :latest at it, so TrueNAS shows "Update
+#     available" on the app. If that release is already built and :latest
+#     already points at it, the run does nothing.
 #   Run workflow (manual): builds or reuses a release and, by default, also
-#     points :latest at it. TrueNAS then shows "Update available" on the app.
-#     Rolling back = run it again with an older tag (an existing image is just
-#     re-tagged, which takes seconds).
+#     points :latest at it. Rolling back = run it again with an older tag (an
+#     existing image is just re-tagged, which takes seconds).
+#   Pausing: schedule runs move :latest unless the repository variable
+#     AUTO_LATEST is false. Set it when rolling back, or the next daily run
+#     moves :latest forward again:  gh variable set AUTO_LATEST --body false
+#     Resume with:  gh variable delete AUTO_LATEST
 
 on:
   schedule:
-    - cron: "23 7 * * 1" # Mondays 07:23 UTC
+    - cron: "23 7 * * *" # daily 07:23 UTC
   workflow_dispatch:
     inputs:
       tag:
@@ -67,14 +71,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_MODELS: ${{ inputs.models }}
-          # schedule runs have no inputs: never move :latest, never force
-          WANT_LATEST: ${{ github.event_name == 'workflow_dispatch' && inputs.latest }}
+          # schedule runs have no inputs: move :latest unless AUTO_LATEST is
+          # false, never force
+          WANT_LATEST: ${{ (github.event_name == 'schedule' && vars.AUTO_LATEST != 'false') || (github.event_name == 'workflow_dispatch' && inputs.latest) }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
         run: |
           set -euo pipefail
           tag="${INPUT_TAG:-}"
           if [ -z "$tag" ]; then
-            tag=$(gh release view --repo "$UPSTREAM" --json tagName --jq .tagName)
+            # Newest published release; if there is none or the API call
+            # fails, the highest vX.Y.Z tag.
+            tag=$(gh release view --repo "$UPSTREAM" --json tagName --jq .tagName 2>/dev/null) \
+              || tag=$(git ls-remote --tags --refs "https://github.com/$UPSTREAM.git" \
+                         | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+                         | sort -V | tail -n1)
           fi
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected tag '$tag'"; exit 1; }
 
@@ -104,6 +114,12 @@ jobs:
           IMAGE: ${{ steps.pick.outputs.image }}
           TAG: ${{ steps.pick.outputs.tag }}
         run: |
+          digest() { docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' 2>/dev/null | jq -r '.digest // empty'; }
+          want=$(digest "$IMAGE:$TAG")
+          if [ -n "$want" ] && [ "$(digest "$IMAGE:latest")" = "$want" ]; then
+            echo ":latest already points at $IMAGE:$TAG; nothing to do."
+            exit 0
+          fi
           docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:$TAG"
           echo "### :latest now points at \`$IMAGE:$TAG\`" >> "$GITHUB_STEP_SUMMARY"
 
