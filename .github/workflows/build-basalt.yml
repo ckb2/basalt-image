@@ -127,22 +127,30 @@ jobs:
           path: basalt
           persist-credentials: false
 
-      # Upstream's Dockerfile hardcodes -DBASALT_MODELS=all. Turn it into a build
-      # argument. Fails loudly if upstream changes that line, rather than
-      # silently building something different.
+      # The model list must reach cmake as a build argument.
+      #   v0.7.0 and later: upstream's Dockerfile already has ARG BASALT_MODELS
+      #     (#1189), so nothing to patch.
+      #   v0.6.x and earlier (rollbacks): it hardcodes -DBASALT_MODELS=all;
+      #     turn that into the build argument.
+      # Anything else fails loudly rather than silently building every model.
       - name: Make the model list a build argument
         if: steps.pick.outputs.build == 'true'
         id: patch
         working-directory: basalt
         run: |
           set -euo pipefail
-          grep -q -- '-DBASALT_MODELS=all' Dockerfile \
-            || { echo "::error::Upstream Dockerfile no longer contains -DBASALT_MODELS=all; update this step."; exit 1; }
-          grep -qE '^FROM .* AS builder$' Dockerfile \
-            || { echo "::error::Upstream Dockerfile has no 'AS builder' stage; update this step."; exit 1; }
-          sed -i -e 's|-DBASALT_MODELS=all|"-DBASALT_MODELS=${BASALT_MODELS}"|' \
-                 -e '/^FROM .* AS builder$/a ARG BASALT_MODELS=all' Dockerfile
-          git diff -- Dockerfile
+          if grep -qE '^ARG BASALT_MODELS' Dockerfile; then
+            echo "Upstream Dockerfile takes BASALT_MODELS as a build argument; no patch needed."
+          elif grep -q -- '-DBASALT_MODELS=all' Dockerfile; then
+            grep -qE '^FROM .* AS builder$' Dockerfile \
+              || { echo "::error::Upstream Dockerfile has no 'AS builder' stage; update this step."; exit 1; }
+            sed -i -e 's|-DBASALT_MODELS=all|"-DBASALT_MODELS=${BASALT_MODELS}"|' \
+                   -e '/^FROM .* AS builder$/a ARG BASALT_MODELS=all' Dockerfile
+            git diff -- Dockerfile
+          else
+            echo "::error::Upstream Dockerfile neither declares ARG BASALT_MODELS nor contains -DBASALT_MODELS=all; update this step."
+            exit 1
+          fi
           echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Image tags and labels
